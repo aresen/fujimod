@@ -108,7 +108,7 @@ fn import(port: u16, already_saved: bool) -> Result<Vec<(String, Vec<u8>)>, Stri
 
 fn press(camera: &mut Camera, control: &str, settle_ms: u64) {
     camera
-        .press(control, settle_ms)
+        .press(control, crate::PressAction::Press, None, settle_ms)
         .unwrap_or_else(|error| panic!("{control}: {error}"));
 }
 
