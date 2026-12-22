@@ -51,14 +51,6 @@ impl Xp4 {
     fn set_lens_aperture_ring(&self, py: Python<'_>, ring: u16) -> PyResult<()> {
         self.with(py, |o| o.inputs.set_lens_aperture_ring(ring))
     }
-    /// Remove the mounted lens from the XP4 lens link.
-    fn detach_lens(&self, py: Python<'_>) -> PyResult<()> {
-        self.with(py, |o| o.inputs.detach_lens())
-    }
-    /// Fit a lens described by a catalog part JSON document onto an empty XP4 mount.
-    fn attach_lens(&self, py: Python<'_>, part: &str) -> PyResult<()> {
-        self.with(py, |o| o.inputs.attach_lens(part))
-    }
     fn turn_dial(&self, py: Python<'_>, name: &str, edges: i32) -> PyResult<()> {
         self.with(py, |o| o.inputs.turn_dial(&mut o.session, name, edges))
     }

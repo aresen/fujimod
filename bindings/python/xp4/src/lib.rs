@@ -15,14 +15,6 @@ impl Xp4Inputs for Inputs {
     fn set_lens_aperture_ring(&self, ring: u16) -> PyResult<()> {
         self.0.set_lens_aperture_ring(ring).map_err(error)
     }
-    fn detach_lens(&self) -> PyResult<()> {
-        self.0.detach_lens().map_err(error)
-    }
-    fn attach_lens(&self, part: &str) -> PyResult<()> {
-        let value: serde_json::Value =
-            serde_json::from_str(part).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        self.0.attach_lens(&value).map_err(error)
-    }
     fn turn_dial(&self, session: &mut Session, name: &str, edges: i32) -> PyResult<()> {
         self.0.turn_dial(session, name, edges).map_err(error)
     }

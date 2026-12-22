@@ -82,6 +82,7 @@ impl Config {
 struct State {
     config: Config,
     lens: Port,
+    pending_power_sync: bool,
 }
 
 impl State {
@@ -164,7 +165,11 @@ impl LensLink {
             ZoomStateLayout::StepLowByte,
             config.ticks_per_second,
         )?;
-        let state = State { config, lens };
+        let state = State {
+            config,
+            lens,
+            pending_power_sync: false,
+        };
         let mut bank = pins.lock().map_err(|_| "GPIO pins poisoned")?;
         state.apply_presence(&mut bank);
         let state = Arc::new(Mutex::new(state));
@@ -198,6 +203,7 @@ impl LensLink {
         }
         state.lens.detach()?;
         state.config.mounted = false;
+        state.pending_power_sync = false;
         let ready = state.config.ready;
         pins.cancel_inputs(ready.port, ready.pin);
         state.apply_presence(&mut pins);
@@ -218,6 +224,7 @@ impl LensLink {
         state.lens.replace(spec)?;
         state.config.lens = description;
         state.config.mounted = true;
+        state.pending_power_sync = true;
         let ready = state.config.ready;
         pins.cancel_inputs(ready.port, ready.pin);
         state.apply_presence(&mut pins);
@@ -229,6 +236,24 @@ impl LensLink {
     pub fn mounted_lens(&self) -> Result<Option<Port>, String> {
         let state = self.lock()?;
         Ok(state.config.mounted.then(|| state.lens.clone()))
+    }
+    fn sync_power(&self, tick: u64) -> Result<(), String> {
+        // GPIO output watchers take these locks in the same order.
+        let mut pins = self.pins.lock().map_err(|_| "GPIO pins poisoned")?;
+        let mut state = self.lock()?;
+        if state.pending_power_sync {
+            state.pending_power_sync = false;
+            if state.config.mounted && state.supplies_on(&pins) && !state.lens.powered() {
+                state.lens.tick(tick, LensPins::supplied(true));
+                let ready = state.config.ready;
+                pins.cancel_inputs(ready.port, ready.pin);
+                let low = tick.saturating_add(state.config.timing.startup_ticks);
+                let high = low.saturating_add(state.config.timing.busy_ticks);
+                pins.drive_input(low, ready.port, ready.pin, false)?;
+                pins.drive_input(high, ready.port, ready.pin, true)?;
+            }
+        }
+        Ok(())
     }
     /// Answer every undeclared request with zero, as discovery mode does.
     pub fn set_discovery(&self, discovery: bool) -> Result<(), String> {
@@ -242,6 +267,17 @@ impl Input for LensLink {
         self.exchange_in_mode(bits, 3, tx, tick)
     }
 
+    fn next_deadline(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.pending_power_sync)
+            .then_some(0)
+    }
+
+    fn advance(&mut self, tick: u64) {
+        let _ = self.sync_power(tick);
+    }
+
     fn exchange_in_mode(
         &mut self,
         bits: u32,
@@ -253,6 +289,7 @@ impl Input for LensLink {
             return Err("X-mount lens requires 8-bit SPI mode 3 transfers".into());
         }
 
+        self.sync_power(tick)?;
         // GPIO output watchers take these locks in the same order.
         let mut pins = self.pins.lock().map_err(|_| "GPIO pins poisoned")?;
         let mut state = self.lock()?;
@@ -475,5 +512,61 @@ mod tests {
         assert!(!pins.lock().unwrap().input(2, 0));
         assert!(link.mounted_lens().unwrap().is_some());
         assert!(LensMount::attach_lens(&mut link, &alt_part).is_err());
+    }
+
+    #[test]
+    fn replacement_lens_syncs_power_when_supplies_stay_on() {
+        let pins = Pins::new([0xffff; 16]);
+        let mut link = LensLink::new(pins.clone(), sample_config(true)).unwrap();
+        struct NoOpHost;
+        impl fujimod_emulator_devices::bus::Host for NoOpHost {
+            fn now(&self) -> u64 {
+                0
+            }
+            fn schedule(&mut self, _: usize, _: u64, _: u64) {}
+            fn set_irq(&mut self, _: u32, _: bool) {}
+            fn raise_irq(&mut self, _: usize, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn ram_read(&self, _: u64, _: &mut [u8]) -> Result<(), String> {
+                Err("no ram".into())
+            }
+            fn ram_write(&mut self, _: u64, _: &[u8]) -> Result<(), String> {
+                Err("no ram".into())
+            }
+            fn record(&mut self, _: fujimod_emulator_devices::Record) {}
+        }
+        // Drive both active-high supply pads on (ports 0 and 1, pin 0) via the GPIO device.
+        let mut gpio = fujimod_emulator_ip::socionext::gpio::Gpio::new(0, pins.clone()).unwrap();
+        let mut host = NoOpHost;
+        let mut cx = fujimod_emulator_devices::bus::Cx::new(&mut host, 0, 0, 0);
+        use fujimod_emulator_devices::bus::Device;
+        gpio.write(&mut cx, 0x00, 4, 0x0001_0001);
+        gpio.write(&mut cx, 0x40, 4, 0x0001_0001);
+        assert!(link.mounted_lens().unwrap().unwrap().powered());
+        assert_eq!(pins.lock().unwrap().pending_inputs().len(), 2);
+
+        let alt_part: Value = serde_json::from_str(include_str!(
+            "../../../catalog/parts/xf50mmf1.0-r-wr-lens/part.json"
+        ))
+        .unwrap();
+        link.detach_lens().unwrap();
+        link.attach_lens(&alt_part).unwrap();
+        assert!(!link.mounted_lens().unwrap().unwrap().powered());
+        assert_eq!(link.next_deadline(), Some(0));
+
+        // The next device update powers the replacement lens and schedules its ready pulse.
+        link.advance(1000);
+        assert!(link.mounted_lens().unwrap().unwrap().powered());
+        assert_eq!(link.next_deadline(), None);
+        assert_eq!(pins.lock().unwrap().pending_inputs().len(), 2);
+        assert_eq!(pins.lock().unwrap().pending_inputs()[0].at, 1100);
+        assert!(!pins.lock().unwrap().pending_inputs()[0].high);
+        assert_eq!(pins.lock().unwrap().pending_inputs()[1].at, 1200);
+        assert!(pins.lock().unwrap().pending_inputs()[1].high);
+
+        // Once past startup time, SPI exchanges reach the replacement lens.
+        let _ = link.exchange(8, 0, 1_001_000).unwrap();
+        assert!(link.mounted_lens().unwrap().unwrap().serving());
     }
 }
