@@ -406,9 +406,10 @@ mod tests {
     use fujimod_emulator_devices::capability::LensMount;
 
     fn sample_config(mounted: bool) -> Config {
-        let part: Value =
-            serde_json::from_str(include_str!("../../../catalog/parts/xf16-80-lens/part.json"))
-                .unwrap();
+        let part: Value = serde_json::from_str(include_str!(
+            "../../../catalog/parts/xf16-80-lens/part.json"
+        ))
+        .unwrap();
         let lens = fujimod_emulator_parts_lens::x_mount::description_from_document(part).unwrap();
         Config {
             base: 0,
@@ -460,18 +461,18 @@ mod tests {
         .unwrap();
 
         // Initially mounted: detect is asserted (active low -> 0).
-        assert_eq!(pins.lock().unwrap().input(2, 0), false);
+        assert!(!pins.lock().unwrap().input(2, 0));
         assert!(LensMount::attach_lens(&mut link, &alt_part).is_err());
 
         // Detach clears mounted state and deasserts detect (high).
         LensMount::detach_lens(&mut link).unwrap();
-        assert_eq!(pins.lock().unwrap().input(2, 0), true);
+        assert!(pins.lock().unwrap().input(2, 0));
         assert!(link.mounted_lens().unwrap().is_none());
         assert!(LensMount::detach_lens(&mut link).is_err());
 
         // Attach mounts the replacement lens and asserts detect again.
         LensMount::attach_lens(&mut link, &alt_part).unwrap();
-        assert_eq!(pins.lock().unwrap().input(2, 0), false);
+        assert!(!pins.lock().unwrap().input(2, 0));
         assert!(link.mounted_lens().unwrap().is_some());
         assert!(LensMount::attach_lens(&mut link, &alt_part).is_err());
     }
