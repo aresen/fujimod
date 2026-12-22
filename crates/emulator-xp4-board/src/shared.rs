@@ -1043,6 +1043,22 @@ impl Inputs {
             .set_aperture_ring(ring)
     }
 
+    /// Remove the mounted lens from the XP4 lens link.
+    pub fn detach_lens(&self) -> Result<(), String> {
+        self.aperture_ring
+            .as_ref()
+            .ok_or("Board has no XP4 lens link")?
+            .detach_lens()
+    }
+
+    /// Fit a lens described by a catalog part document onto an empty XP4 mount.
+    pub fn attach_lens(&self, part: &serde_json::Value) -> Result<(), String> {
+        self.aperture_ring
+            .as_ref()
+            .ok_or("Board has no XP4 lens link")?
+            .attach_lens(part)
+    }
+
     /// Queue `edges` detent edges on a named command dial.
     pub fn turn_dial(&self, session: &mut Session, name: &str, edges: i32) -> Result<(), String> {
         match *self
