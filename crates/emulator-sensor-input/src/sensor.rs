@@ -45,6 +45,9 @@ pub struct SensorState {
     /// last one was written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_still_raws: Vec<StillRaw>,
+    /// How many still pictures were written at each buffer address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    still_writes: BTreeMap<u64, u64>,
     /// The still channel's destination was programmed and no frame has used it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still_programmed: bool,
@@ -109,6 +112,7 @@ impl Default for SensorState {
             movie_raws: Vec::new(),
             movie_field: None,
             earlier_still_raws: Vec::new(),
+            still_writes: BTreeMap::new(),
             still_programmed: false,
             second_programmed: false,
             unit_running: false,
@@ -135,6 +139,11 @@ impl SensorState {
             .len()
             .saturating_sub(EARLIER_STILL_RAWS);
         self.earlier_still_raws.drain(..excess);
+        self.replace_still_raw(picture);
+    }
+    /// Make `picture` the last still channel picture without keeping the previous one.
+    fn replace_still_raw(&mut self, picture: StillRaw) {
+        *self.still_writes.entry(picture.address).or_default() += 1;
         self.still_raw = Some(picture);
     }
 }
@@ -665,6 +674,20 @@ impl Sensor {
             .copied()
             .or(s.still_raw)
     }
+    /// The still picture that holds `address`: its buffer address and how many pictures were
+    /// written there. The count changes when a new picture reuses the buffer.
+    pub fn still_written_at(&self, address: u64) -> Option<(u64, u64)> {
+        let s = self.0.lock().unwrap();
+        let picture = s
+            .still_raw
+            .iter()
+            .chain(s.earlier_still_raws.iter().rev())
+            .find(|r| (r.address..r.end()).contains(&address))?;
+        Some((
+            picture.address,
+            s.still_writes.get(&picture.address).copied().unwrap_or(0),
+        ))
+    }
     pub fn image_reg(&self, offset: u64) -> u32 {
         self.0
             .lock()
@@ -1114,7 +1137,7 @@ impl Sensor {
         if s.still_raw.is_some_and(|last| {
             last.address == picture.address && last.pitch == picture.pitch && fields.is_some()
         }) {
-            s.still_raw = Some(picture);
+            s.replace_still_raw(picture);
         } else {
             s.record_still_raw(picture);
         }
