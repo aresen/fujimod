@@ -534,6 +534,10 @@ impl Sensor {
             return None;
         }
         let [lines, clocks] = s.generator?.map(|w| u128::from(w & 0xffff));
+        // A limit, not a length: the display's frame ends this one.
+        if timing.display_synced_lines.map(u128::from) == Some(lines) {
+            return None;
+        }
         let ticks = lines * clocks * u128::from(timing.ticks_per_second)
             / u128::from(timing.clock_hz.max(1));
         u64::try_from(ticks).ok().filter(|t| *t > 0)
@@ -2244,8 +2248,20 @@ mod tests {
         synced.generator_write(0x194, 0x2_ffdc);
         synced.generator_write(0x198, 0x1b_01a2);
         assert!(synced.waits_for_display());
+        // Its line count is a limit: in the timed readout too it is no frame length.
+        synced
+            .0
+            .lock()
+            .unwrap()
+            .registers
+            .extend([(0x01, 0), (0x18, 0x40)]);
+        assert_eq!(synced.frame_ticks(100), 100);
+        synced.note_frame_end(1_000);
+        assert_eq!(synced.next_frame_end(1_000), None);
         synced.generator_write(0x194, 0x3_0010);
         assert!(!synced.waits_for_display());
+        synced.generator_write(0x198, 0x7_0006);
+        assert_eq!(synced.frame_ticks(100), 48);
         // Without a declared generator timing the words are not kept.
         let plain = Sensor::new(None, gates((0x59, 4)));
         plain.generator_write(0x194, 10);

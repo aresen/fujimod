@@ -3199,6 +3199,11 @@ mod imaging_admission_tests {
             "{synced:?}"
         );
         assert!(synced.windows(2).all(|w| w[1] - w[0] == 110), "{synced:?}");
+        // So in the readout the generator times, where its 20 lines of 10 clocks are 200 ticks.
+        let timed = [(0x01, 0), (0x18, 18), (0x19, 0)];
+        let synced = frame_starts_beside(timing(20), &timed, Some((1_070, 110)));
+        assert!(synced.len() >= 3, "{synced:?}");
+        assert!(synced.windows(2).all(|w| w[1] - w[0] == 110), "{synced:?}");
         assert_eq!(
             frame_starts_beside(timing(21), &live, Some((1_070, 110))),
             free

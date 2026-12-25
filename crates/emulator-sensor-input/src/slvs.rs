@@ -146,25 +146,32 @@ impl Receiver {
         self.display_clock = Some(clock);
         self
     }
+    /// The (frame start, period) of the running display whose frames start the sensor's; `None`
+    /// for a sensor that does not wait for it, or while it is stopped.
+    fn display_frame(&self) -> Option<(u64, u64)> {
+        let clock = self.display_clock.as_ref()?;
+        if !self.sensor.waits_for_display() {
+            return None;
+        }
+        let running = clock.lock().unwrap().iter().flatten().next().copied();
+        running.filter(|&(_, period)| period > 0)
+    }
+    /// The length of the current frame: the display's while its frames start the sensor's,
+    /// in any readout, otherwise the sensor's own ([`Sensor::frame_ticks`]).
+    fn frame_length(&self) -> u64 {
+        self.display_frame().map_or_else(
+            || self.sensor.frame_ticks(self.period_ticks),
+            |(_, period)| period,
+        )
+    }
     /// The start of the frame after one that started (or a source that began) at `at`: a frame
     /// length later or, for a sensor that waits for the display, the first display frame at
     /// least half a frame later. Without a running display it keeps the frame length.
     fn next_frame_start(&self, at: u64) -> u64 {
-        let length = self.sensor.frame_ticks(self.period_ticks);
-        let free = at.saturating_add(length);
-        let Some(clock) = self.display_clock.as_ref() else {
-            return free;
+        let length = self.frame_length();
+        let Some((start, period)) = self.display_frame() else {
+            return at.saturating_add(length);
         };
-        if !self.sensor.waits_for_display() {
-            return free;
-        }
-        let running = clock.lock().unwrap().iter().flatten().next().copied();
-        let Some((start, period)) = running else {
-            return free;
-        };
-        if period == 0 {
-            return free;
-        }
         let earliest = at.saturating_add(length / 2);
         let phase = start % period;
         let frames = earliest.saturating_sub(phase).div_ceil(period);
@@ -386,7 +393,7 @@ impl Device for Receiver {
                 }
                 // A frame of a decoded readout may be shorter than the stand-in's active
                 // phase (see `Sensor::frame_ticks`): the frame ends within its own period.
-                let period = self.sensor.frame_ticks(self.period_ticks);
+                let period = self.frame_length();
                 let active = self.active_ticks.min(period / 2).max(1);
                 self.sensor.note_frame_start(at, period, active);
                 let deadline = at.saturating_add(active);

@@ -571,6 +571,14 @@ pub(crate) fn build(
         return Err("Imaging frame timing requires the imaging wiring".into());
     }
     let display_sync = imaging_frame_timing.and_then(|t| t.display_sync);
+    if let Some(sync) = display_sync
+        && !lcdc.iter().any(|&(base, ..)| base == sync.display)
+    {
+        return Err(format!(
+            "The sensor's display sync names {:#x}, which is no declared LCDC",
+            sync.display
+        ));
+    }
     let frame_timing = imaging_frame_timing.map(|t| t.generator()).transpose()?;
     if imaging_still_scene.is_some() && imaging.is_none() {
         return Err("An imaging still scene requires the imaging wiring".into());
