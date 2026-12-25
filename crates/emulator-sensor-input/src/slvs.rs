@@ -149,10 +149,8 @@ impl Receiver {
     /// The (frame start, period) of the running display whose frames start the sensor's; `None`
     /// for a sensor that does not wait for it, or while it is stopped.
     fn display_frame(&self) -> Option<(u64, u64)> {
-        let clock = self.display_clock.as_ref()?;
-        if !self.sensor.waits_for_display() {
-            return None;
-        }
+        let clock = self.display_clock.as_ref();
+        let clock = clock.filter(|_| self.sensor.waits_for_display())?;
         let running = clock.lock().unwrap().iter().flatten().next().copied();
         running.filter(|&(_, period)| period > 0)
     }

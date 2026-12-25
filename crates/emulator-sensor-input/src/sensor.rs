@@ -503,12 +503,9 @@ impl Sensor {
     /// The generator is programmed to wait for the display's frame: its frame length is the
     /// declared [`GeneratorTiming::display_synced_lines`].
     pub fn waits_for_display(&self) -> bool {
-        let Some(lines) = self.9.and_then(|timing| timing.display_synced_lines) else {
-            return false;
-        };
-        let s = self.0.lock().unwrap();
-        s.generator
-            .is_some_and(|[frame, _]| frame & 0xffff == u32::from(lines))
+        let limit = self.9.and_then(|timing| timing.display_synced_lines);
+        let generator = self.0.lock().unwrap().generator;
+        limit.is_some() && limit.map(u32::from) == generator.map(|[frame, _]| frame & 0xffff)
     }
     /// The programmed frame length while the decoded readout ([`FrameTiming`]) or the readout
     /// timed by the generator ([`GeneratorTiming`]) is selected.
@@ -580,15 +577,11 @@ impl Sensor {
     /// frame clock ([`Sensor::note_frame_start`]) in any readout; `None` while no frame is being
     /// delivered.
     pub fn delivered_frame_start(&self, at: u64) -> Option<u64> {
-        let clock = self.0.lock().unwrap().frame_clock?;
-        if at >= clock.start {
-            clock
-                .start
-                .checked_add((at - clock.start) / clock.period * clock.period)
+        let FrameClock { start, period, .. } = self.0.lock().unwrap().frame_clock?;
+        if at >= start {
+            start.checked_add((at - start) / period * period)
         } else {
-            clock
-                .start
-                .checked_sub((clock.start - at).div_ceil(clock.period) * clock.period)
+            start.checked_sub((start - at).div_ceil(period) * period)
         }
     }
     /// The end of the first frame the receiver delivers that ends after `after`, from its frame
