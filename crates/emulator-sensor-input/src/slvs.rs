@@ -59,6 +59,8 @@ pub struct Receiver {
     period_ticks: u64,
     active_ticks: u64,
     input_buffer: Option<super::input_buffer::InputBuffer>,
+    /// Shared with the display controllers; construction input, not state.
+    display_clock: Option<super::sensor::DisplayFrameClock>,
 }
 impl Receiver {
     pub fn new(
@@ -86,6 +88,7 @@ impl Receiver {
             period_ticks,
             active_ticks,
             input_buffer: None,
+            display_clock: None,
         })
     }
     pub fn with_input_buffer(mut self, input: super::input_buffer::InputBuffer) -> Self {
@@ -137,6 +140,36 @@ impl Receiver {
                 && self.wiring.timing_output
                 && (self.sensor.streaming() || self.sensor.generator_running())
     }
+    /// Let frames the sensor starts on the display's frame ([`Sensor::waits_for_display`])
+    /// follow `clock`.
+    pub fn with_display_clock(mut self, clock: super::sensor::DisplayFrameClock) -> Self {
+        self.display_clock = Some(clock);
+        self
+    }
+    /// The start of the frame after one that started (or a source that began) at `at`: a frame
+    /// length later or, for a sensor that waits for the display, the first display frame at
+    /// least half a frame later. Without a running display it keeps the frame length.
+    fn next_frame_start(&self, at: u64) -> u64 {
+        let length = self.sensor.frame_ticks(self.period_ticks);
+        let free = at.saturating_add(length);
+        let Some(clock) = self.display_clock.as_ref() else {
+            return free;
+        };
+        if !self.sensor.waits_for_display() {
+            return free;
+        }
+        let running = clock.lock().unwrap().iter().flatten().next().copied();
+        let Some((start, period)) = running else {
+            return free;
+        };
+        if period == 0 {
+            return free;
+        }
+        let earliest = at.saturating_add(length / 2);
+        let phase = start % period;
+        let frames = earliest.saturating_sub(phase).div_ceil(period);
+        phase.saturating_add(frames.saturating_mul(period))
+    }
     fn arm(&mut self, cx: &mut Cx<'_>) {
         let now = cx.now();
         self.arm_at(cx, now);
@@ -150,7 +183,7 @@ impl Receiver {
         if enabled && !self.state.armed {
             self.state.armed = true;
             self.state.generation = self.state.generation.wrapping_add(1);
-            let at = anchor.saturating_add(self.sensor.frame_ticks(self.period_ticks));
+            let at = self.next_frame_start(anchor);
             self.state.frame_deadline = Some(at);
             cx.schedule(at, self.state.generation);
         } else if !enabled && self.state.armed {
@@ -364,7 +397,7 @@ impl Device for Receiver {
                 self.sensor.forget_frames();
             }
             if !end {
-                let deadline = at.saturating_add(self.sensor.frame_ticks(self.period_ticks));
+                let deadline = self.next_frame_start(at);
                 self.state.frame_deadline = Some(deadline);
                 cx.schedule(deadline, self.state.generation);
             }

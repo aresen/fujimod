@@ -31319,6 +31319,35 @@
       ],
       "type": "object"
     },
+    "ResetXp4SensorDisplaySync": {
+      "additionalProperties": false,
+      "description": "Sensor frames that a display's frame starts, and that display's frame.",
+      "properties": {
+        "display": {
+          "description": "The display controller block.",
+          "type": "string"
+        },
+        "frame_ticks": {
+          "description": "The length of the display's frame, for whichever timing the firmware\nprograms.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lines": {
+          "description": "The generator frame length, in lines, with which the firmware leaves\nthe start of each frame to a trigger. While `display` runs, such\nframes start with its vertical blanking, in any readout.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "lines",
+        "display",
+        "frame_ticks"
+      ],
+      "type": "object"
+    },
     "ResetXp4SensorExposure": {
       "additionalProperties": false,
       "description": "How a still develop's sensor registers set its exposure: a frame of a\nknown readout exposes its length less the shutter line, at the analog gain\n4095 / (4095 - code); a frame whose shutter line is 0 or 1 is the still\nread-out, which the mechanical shutter times.",
@@ -31402,6 +31431,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "display_sync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResetXp4SensorDisplaySync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frames whose start the firmware leaves to a display's frame. Absent,\nframes follow their own length."
         },
         "readout": {
           "description": "The value of sensor register 0x01 that selects the timed readout.",

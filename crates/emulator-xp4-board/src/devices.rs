@@ -419,6 +419,9 @@ pub struct Devices {
     undeclared_pin_peers: bool,
     /// The declared imaging sensor, for engines that develop its pictures.
     sensor: Option<fujimod_emulator_sensor_input::sensor::Sensor>,
+    /// The display outputs' frame clocks, which a sensor programmed to wait for the display
+    /// starts its frames on.
+    display_clock: fujimod_emulator_sensor_input::sensor::DisplayFrameClock,
 }
 
 /// Follows the GPIO pad that holds the imaging sensor's read-out (see
@@ -766,6 +769,7 @@ impl Devices {
         layout: Option<&str>,
         video_layout: Option<&str>,
         overlay_layout: Option<&str>,
+        synced_frame_ticks: Option<u64>,
     ) -> Result<(), String> {
         if self
             .windows
@@ -793,8 +797,12 @@ impl Devices {
                 _ => return Err("Unsupported XP4 LCDC video layout".into()),
             },
         };
-        let model =
+        let mut model =
             fujimod_emulator_xp4_display::lcdc::Lcdc::new(base, pixel_ticks, irqs, layouts)?;
+        // The display whose frames start the sensor's.
+        if let Some(ticks) = synced_frame_ticks {
+            model = model.with_frame_clock(ticks, self.display_clock.clone())?;
+        }
         let id = self.models.len();
         self.models.push(Some(Box::new(model)));
         self.windows.push((base, base + 0x604, id));
@@ -1418,7 +1426,8 @@ impl Devices {
             },
             period,
             active,
-        )?;
+        )?
+        .with_display_clock(self.display_clock.clone());
         let mut extra: Vec<(u64, u64, Box<dyn Device>)> = vec![];
         let has_input_buffer = ibuf.is_some();
         if let Some((base, irq, reset, sram, bank_size, scene)) = ibuf {
@@ -1766,6 +1775,7 @@ impl Devices {
             pin_peers: Vec::new(),
             undeclared_pin_peers: false,
             sensor: None,
+            display_clock: Default::default(),
         }
     }
     pub fn io_groups(&mut self, base: u64) -> Result<(), String> {
@@ -2043,6 +2053,7 @@ impl Devices {
             pin_peers: Vec::new(),
             undeclared_pin_peers: false,
             sensor: None,
+            display_clock: Default::default(),
         };
         if let Some(panel) = panel {
             if [(0xfff30000, 0xfff300a4), (0xfff310a0, 0xfff310a4)]
@@ -3096,8 +3107,17 @@ mod imaging_admission_tests {
         timing: Option<fujimod_emulator_sensor_input::sensor::GeneratorTiming>,
         registers: &[(u16, u8)],
     ) -> Vec<u64> {
+        frame_starts_beside(timing, registers, None)
+    }
+    /// [`frame_starts`] beside a display whose frame clock is `display`.
+    fn frame_starts_beside(
+        timing: Option<fujimod_emulator_sensor_input::sensor::GeneratorTiming>,
+        registers: &[(u16, u8)],
+        display: Option<(u64, u64)>,
+    ) -> Vec<u64> {
         use fujimod_emulator_devices::test_host::recording::RecordingHost;
         let mut devices = Devices::empty();
+        devices.display_clock.lock().unwrap()[0] = display;
         devices
             .imaging(
                 map(None),
@@ -3155,6 +3175,35 @@ mod imaging_admission_tests {
         }
         starts
     }
+    /// A generator with the declared frame length starts each frame with the display's, at the
+    /// display's period and phase; with no running display, or another length, it does not.
+    #[test]
+    fn a_display_synced_sensor_starts_its_frames_on_the_display_frame() {
+        use fujimod_emulator_sensor_input::sensor::GeneratorTiming;
+        let timing = |lines| {
+            Some(GeneratorTiming {
+                readout: 0,
+                shutter: 0x18,
+                clock_hz: 1,
+                ticks_per_second: 1,
+                display_synced_lines: Some(lines),
+            })
+        };
+        let live = [(0x01, 11), (0x18, 18), (0x19, 0)];
+        let free = frame_starts(timing(20), &live);
+        assert!(free.len() >= 3, "{free:?}");
+        let synced = frame_starts_beside(timing(20), &live, Some((1_070, 110)));
+        assert!(synced.len() >= 3, "{synced:?}");
+        assert!(
+            synced.iter().all(|at| at % 110 == 1_070 % 110),
+            "{synced:?}"
+        );
+        assert!(synced.windows(2).all(|w| w[1] - w[0] == 110), "{synced:?}");
+        assert_eq!(
+            frame_starts_beside(timing(21), &live, Some((1_070, 110))),
+            free
+        );
+    }
     #[test]
     fn a_declared_readout_frame_lasts_its_programmed_frame_length() {
         use fujimod_emulator_sensor_input::sensor::GeneratorTiming;
@@ -3164,6 +3213,7 @@ mod imaging_admission_tests {
             shutter: 0x18,
             clock_hz: 1,
             ticks_per_second: 1,
+            display_synced_lines: None,
         });
         // Readout 0 with a shutter line of 18: the generator's 20 lines of 10 clocks.
         let declared = frame_starts(timing, &[(0x01, 0), (0x18, 18), (0x19, 0)]);

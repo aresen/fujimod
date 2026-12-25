@@ -1699,6 +1699,27 @@ pub struct Xp4SensorFrameTiming {
     pub shutter_register: u16,
     /// Clock of the timing generator's line length.
     pub clock_hz: u64,
+    /// Frames whose start the firmware leaves to a display's frame. Absent,
+    /// frames follow their own length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_sync: Option<Xp4SensorDisplaySync>,
+}
+
+/// Sensor frames that a display's frame starts, and that display's frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "ResetXp4SensorDisplaySync"))]
+pub struct Xp4SensorDisplaySync {
+    /// The generator frame length, in lines, with which the firmware leaves
+    /// the start of each frame to a trigger. While `display` runs, such
+    /// frames start with its vertical blanking, in any readout.
+    pub lines: u16,
+    /// The display controller block.
+    pub display: String,
+    /// The length of the display's frame, for whichever timing the firmware
+    /// programs.
+    pub frame_ticks: u64,
 }
 
 impl Xp4SensorFrameTiming {
@@ -1706,6 +1727,13 @@ impl Xp4SensorFrameTiming {
     pub fn validate(&self) -> Result<(), String> {
         if self.basis.trim().is_empty() || self.clock_hz == 0 {
             return Err("XP4 sensor frame timing requires a basis and a clock".into());
+        }
+        if self
+            .display_sync
+            .as_ref()
+            .is_some_and(|sync| sync.lines == 0 || sync.display.is_empty() || sync.frame_ticks == 0)
+        {
+            return Err("XP4 sensor display sync requires lines, a display and its frame".into());
         }
         Ok(())
     }
@@ -2216,6 +2244,7 @@ mod tests {
             readout: 0,
             shutter_register: 0x18,
             clock_hz,
+            display_sync: None,
         };
         assert!(timing("declared", 72_000_000).validate().is_ok());
         assert!(timing(" ", 72_000_000).validate().is_err());

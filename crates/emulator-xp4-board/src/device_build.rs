@@ -570,6 +570,7 @@ pub(crate) fn build(
     if imaging_frame_timing.is_some() && imaging.is_none() {
         return Err("Imaging frame timing requires the imaging wiring".into());
     }
+    let display_sync = imaging_frame_timing.and_then(|t| t.display_sync);
     let frame_timing = imaging_frame_timing.map(|t| t.generator()).transpose()?;
     if imaging_still_scene.is_some() && imaging.is_none() {
         return Err("An imaging still scene requires the imaging wiring".into());
@@ -628,6 +629,9 @@ pub(crate) fn build(
             layout.as_deref(),
             video.as_deref(),
             overlay.as_deref(),
+            display_sync
+                .filter(|sync| sync.display == base)
+                .map(|sync| sync.frame_ticks),
         )?;
     }
     if let Some(lens) = &xp4_lens_link {

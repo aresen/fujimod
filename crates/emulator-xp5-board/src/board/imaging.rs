@@ -151,6 +151,7 @@ pub fn register_all(
                     shutter: number("generator_timing_shutter", 0xffff)? as u16,
                     clock_hz: number("generator_timing_clock_hz", 1_000_000_000)?,
                     ticks_per_second: 1_000_000_000,
+                    display_synced_lines: None,
                 })
             } else {
                 sensor

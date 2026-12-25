@@ -7,7 +7,7 @@ use fujimod_framebuffer::raster::{self, PixelOrder, Snapshot};
 use fujimod_framebuffer_xp4::Layouts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
@@ -36,7 +36,12 @@ pub struct Lcdc {
     /// update (a torn update); that frame keeps the last image, and only a
     /// state that persists over `TORN_LIMIT` captures is an error.
     torn: u32,
+    /// See [`Lcdc::with_frame_clock`]; construction input, not state.
+    clock: Option<(u64, FrameClock)>,
 }
+/// The frame clock of each output as (a start of vertical blanking, frame period) in ticks;
+/// `None` while the output is stopped.
+pub type FrameClock = Arc<Mutex<[Option<(u64, u64)>; 2]>>;
 const TORN_LIMIT: u32 = 8;
 impl Lcdc {
     pub fn new(
@@ -68,7 +73,34 @@ impl Lcdc {
             },
             input: None,
             torn: 0,
+            clock: None,
         })
+    }
+    /// Let this output's frames last `frame_ticks`, divided as its programmed lines, instead of
+    /// following the stand-in pixel clock, and keep its entry of `clock` at them, for models
+    /// that start their work on the display's frame.
+    pub fn with_frame_clock(mut self, frame_ticks: u64, clock: FrameClock) -> Result<Self, String> {
+        if frame_ticks == 0 {
+            return Err("An XP4 LCDC frame needs a length".into());
+        }
+        self.clock = Some((frame_ticks, clock));
+        self.publish_clock();
+        Ok(self)
+    }
+    fn publish_clock(&self) {
+        let Some((_, clock)) = &self.clock else {
+            return;
+        };
+        let running = self.state.deadline.zip(self.state.timing);
+        clock.lock().unwrap()[self.output()] = running.map(|(deadline, [active, blank])| {
+            // Phase 0 ends the active picture; phase 1 ends the blanking after it.
+            let blanking = if self.state.phase == 0 {
+                deadline
+            } else {
+                deadline.saturating_sub(blank)
+            };
+            (blanking, active + blank)
+        });
     }
     fn r(&self, offset: usize) -> u32 {
         self.state.regs[offset / 4]
@@ -90,6 +122,15 @@ impl Lcdc {
             || self.r(0x1c) != height + blank
         {
             return Err("XP4 LCDC active area, porches or horizontal total not programmed".into());
+        }
+        if let Some((frame, _)) = &self.clock {
+            let active = u128::from(*frame) * u128::from(height) / u128::from(height + blank);
+            // Bounded by `frame`, a u64.
+            let active = active as u64;
+            if active > 0 && active < *frame {
+                return Ok([active, frame - active]);
+            }
+            return Err("XP4 LCDC frame shorter than its programmed lines".into());
         }
         let line = u64::from(total) * self.ticks_per_pixel;
         // End of active picture -> vertical blank -> next active picture.
@@ -342,6 +383,7 @@ impl Device for Lcdc {
                 self.state.deadline = None;
                 self.state.timing = None;
             }
+            self.publish_clock();
         }
         self.state.regs[offset as usize / 4] = value;
         if offset == 4
@@ -381,6 +423,7 @@ impl Device for Lcdc {
             }
             self.state.phase ^= 1;
             self.state.deadline = at.checked_add(delays[self.state.phase]);
+            self.publish_clock();
             if self.state.deadline.is_none() {
                 cx.fail("LCDC deadline overflow");
                 return;
@@ -428,6 +471,7 @@ impl Device for Lcdc {
         self.validate_state(&state)?;
         self.state = state;
         self.input = None;
+        self.publish_clock();
         Ok(())
     }
     fn save(&self) -> Value {
@@ -438,6 +482,7 @@ impl Device for Lcdc {
         self.validate_state(&s)?;
         self.state = s;
         self.input = None;
+        self.publish_clock();
         Ok(())
     }
 }
@@ -517,6 +562,13 @@ mod tests {
             write(&mut d, &mut h, pc, offset, value);
         }
         assert_eq!(d.next_deadline(0), Some(32));
+        let clock = FrameClock::default();
+        d = d.with_frame_clock(160, clock.clone()).unwrap();
+        // The declared frame, divided as the programmed lines (32 of 80 active).
+        assert_eq!(d.phases(), Ok([64, 96]));
+        d = d.with_frame_clock(80, clock.clone()).unwrap();
+        // Blanking starts with phase 0, a frame of 80 ticks apart.
+        assert_eq!(*clock.lock().unwrap(), [None, Some((32, 80))]);
         for tick in 1..=160 {
             h.now = tick;
             if noisy {
@@ -532,12 +584,14 @@ mod tests {
         }
         assert_eq!(h.edges, [(32, 117), (80, 118), (112, 117), (160, 118)]);
         assert_eq!(d.next_deadline(160), Some(192));
+        assert_eq!(*clock.lock().unwrap(), [None, Some((192, 80))]);
         let before = d.save();
         let mut restored = Lcdc::new(0xfffa9000, 2, [117, 118], Layouts::default()).unwrap();
         restored.restore(&before).unwrap();
         assert_eq!(restored.save(), before);
         write(&mut d, &mut h, pc, 4, 0);
         assert_eq!(d.next_deadline(160), None);
+        assert_eq!(*clock.lock().unwrap(), [None, None]);
         (before, h.edges)
     }
     #[test]

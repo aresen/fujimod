@@ -770,11 +770,16 @@ impl Catalog {
         if timing.is_object() {
             let hz = cpu_tick()
                 .ok_or("XP4 sensor frame timing needs the processor's cpu-tick frequency")?;
-            out.insert(
-                "imaging_frame_timing".into(),
-                json!({"readout": timing["readout"], "shutter_register": timing["shutter_register"],
-                "clock_hz": timing["clock_hz"], "ticks_per_second": hz}),
-            );
+            let mut fields = json!({"readout": timing["readout"],
+                "shutter_register": timing["shutter_register"],
+                "clock_hz": timing["clock_hz"], "ticks_per_second": hz});
+            let sync = &timing["display_sync"];
+            if sync.is_object() {
+                let display = self.block(sync["display"].as_str().unwrap_or_default())?;
+                fields["display_sync"] = json!({"lines": sync["lines"],
+                    "display": display.base(), "frame_ticks": sync["frame_ticks"]});
+            }
+            out.insert("imaging_frame_timing".into(), fields);
         }
         let video = &board["xp4_video"];
         if video.is_object() {
@@ -1965,7 +1970,8 @@ mod tests {
         assert_eq!(
             fields["imaging_frame_timing"],
             json!({"readout": 0, "shutter_register": 0x18, "clock_hz": 72000000,
-                "ticks_per_second": 54000000})
+                "ticks_per_second": 54000000, "display_sync": {"lines": 65500,
+                "display": 0xfffa9000_u64, "frame_ticks": 900900}})
         );
         let xt3 = ResolvedConfiguration::bundled("xt3-511").unwrap();
         let fields = Catalog::new(&xt3).unwrap().body_fields().unwrap();

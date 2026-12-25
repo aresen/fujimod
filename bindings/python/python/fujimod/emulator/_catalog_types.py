@@ -6460,6 +6460,12 @@ class ResetXp4KbEngine(TypedDict, total=False):
     run_ticks: Required[int]
 
 
+class ResetXp4SensorDisplaySync(TypedDict, total=False):
+    display: Required[str]
+    frame_ticks: Required[int]
+    lines: Required[int]
+
+
 class ResetXp4SensorExposure(TypedDict, total=False):
     gain_register: Required[int]
     programmed_register: Required[int]
@@ -6473,6 +6479,7 @@ class ResetXp4SensorExposure(TypedDict, total=False):
 class ResetXp4SensorFrameTiming(TypedDict, total=False):
     basis: Required[str]
     clock_hz: Required[int]
+    display_sync: NotRequired[ResetXp4SensorDisplaySync | None]
     readout: Required[int]
     shutter_register: Required[int]
 

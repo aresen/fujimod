@@ -425,6 +425,19 @@ pub struct ImagingFrameTiming {
     pub shutter_register: u16,
     pub clock_hz: u64,
     pub ticks_per_second: u64,
+    /// Frames that a display's frame starts.
+    #[serde(default)]
+    pub display_sync: Option<DisplaySync>,
+}
+
+/// See [`ImagingFrameTiming::display_sync`]: a generator frame of `lines` lines waits for the
+/// frame of the display controller at `display`, whose frames last `frame_ticks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplaySync {
+    pub lines: u16,
+    pub display: u64,
+    pub frame_ticks: u64,
 }
 
 impl ImagingFrameTiming {
@@ -440,6 +453,7 @@ impl ImagingFrameTiming {
             shutter: self.shutter_register,
             clock_hz: self.clock_hz,
             ticks_per_second: self.ticks_per_second,
+            display_synced_lines: self.display_sync.map(|sync| sync.lines),
         })
     }
 }

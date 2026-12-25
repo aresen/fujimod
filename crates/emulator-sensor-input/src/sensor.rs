@@ -367,7 +367,14 @@ pub struct GeneratorTiming {
     pub clock_hz: u64,
     /// The device tick rate.
     pub ticks_per_second: u64,
+    /// The frame length in lines (+0x194, bits 15..0) with which the generator waits for the
+    /// display's frame instead of ending its frames itself (see [`Sensor::waits_for_display`]).
+    pub display_synced_lines: Option<u16>,
 }
+/// The frame clock of each display output as (a frame start, frame period) in ticks; `None`
+/// while the output is stopped. The display controllers write it, and a sensor that waits for
+/// the display reads it.
+pub type DisplayFrameClock = Arc<Mutex<[Option<(u64, u64)>; 2]>>;
 /// The sensor chip's register gates, facts of the chip (the catalog's image-sensor part).
 /// Each is `(register, mask)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -492,6 +499,16 @@ impl Sensor {
     pub fn frame_ticks(&self, stand_in: u64) -> u64 {
         let s = self.0.lock().unwrap();
         self.timed_frame_ticks(&s).unwrap_or(stand_in)
+    }
+    /// The generator is programmed to wait for the display's frame: its frame length is the
+    /// declared [`GeneratorTiming::display_synced_lines`].
+    pub fn waits_for_display(&self) -> bool {
+        let Some(lines) = self.9.and_then(|timing| timing.display_synced_lines) else {
+            return false;
+        };
+        let s = self.0.lock().unwrap();
+        s.generator
+            .is_some_and(|[frame, _]| frame & 0xffff == u32::from(lines))
     }
     /// The programmed frame length while the decoded readout ([`FrameTiming`]) or the readout
     /// timed by the generator ([`GeneratorTiming`]) is selected.
@@ -2191,6 +2208,7 @@ mod tests {
             shutter: 0x18,
             clock_hz: 4,
             ticks_per_second: 2,
+            display_synced_lines: None,
         });
         let set = |register: u16, value: u8| {
             sensor.0.lock().unwrap().registers.insert(register, value);
@@ -2213,6 +2231,21 @@ mod tests {
         assert_eq!(sensor.frame_ticks(100), 100);
         sensor.note_frame_end(2_000);
         assert_eq!(sensor.next_frame_end(2_000), None);
+        // Only the declared length waits for the display, whatever the readout.
+        assert!(!sensor.waits_for_display());
+        let synced = Sensor::new(None, gates((0x59, 4))).with_generator_timing(GeneratorTiming {
+            readout: 0,
+            shutter: 0x18,
+            clock_hz: 4,
+            ticks_per_second: 2,
+            display_synced_lines: Some(65500),
+        });
+        assert!(!synced.waits_for_display());
+        synced.generator_write(0x194, 0x2_ffdc);
+        synced.generator_write(0x198, 0x1b_01a2);
+        assert!(synced.waits_for_display());
+        synced.generator_write(0x194, 0x3_0010);
+        assert!(!synced.waits_for_display());
         // Without a declared generator timing the words are not kept.
         let plain = Sensor::new(None, gates((0x59, 4)));
         plain.generator_write(0x194, 10);
